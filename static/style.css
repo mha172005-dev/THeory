@@ -1437,3 +1437,22 @@ html,body{line-height:1.25!important;}
 .question-panel.showing-help #helpGuideBox{display:block}
 @media (max-width:980px){.help-guide-box{padding:10px}.help-guide-hero,.help-section{border-radius:16px;padding:13px}.help-grid,.help-grid.two{grid-template-columns:1fr}.help-guide-hero h3{font-size:1.32rem}.help-section h4{font-size:1.12rem}.help-toc span{font-size:.82em}}
 /* cache marker: v42-text-help */
+
+/* v46: student-file import/export/share UI */
+.login-action-row{display:grid;grid-template-columns:1fr 1fr;gap:10px;align-items:stretch}
+.login-action-row button{width:100%;font-weight:800}
+.student-file-login-hint{margin:0;color:var(--muted);font-size:.92rem;line-height:1.55;background:#f8fbff;border:1px solid var(--line);border-radius:14px;padding:10px 12px}
+.profile-card-modern{overflow:hidden;padding:0!important;border-radius:26px!important;background:linear-gradient(180deg,#ffffff 0%,#f8fbff 100%)}
+.profile-head-modern{padding:18px 18px 10px;margin:0!important;background:linear-gradient(135deg,#e8f1ff,#ffffff);border-bottom:1px solid var(--line)}
+.profile-head-modern h2{font-size:1.35rem!important;font-weight:900;color:var(--ink)}
+.profile-head-modern p{margin:5px 0 0;color:var(--muted);font-size:.94rem}.profile-close{border-radius:50%!important;background:#fff!important}
+.profile-summary-modern{margin:14px 18px 12px!important;background:#fff!important;border:1px solid #dbeafe!important;box-shadow:0 10px 28px rgba(31,111,235,.08)}
+.profile-summary-text strong{font-size:1.18rem}.profile-summary-text span{display:block;margin-top:4px;color:var(--muted);font-size:.9rem;line-height:1.45}
+.profile-form-modern{padding:0 18px 18px;gap:12px!important}.profile-fields-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.profile-fields-grid label{display:grid;gap:6px;font-weight:800;color:var(--ink)}
+.profile-fields-grid input,.profile-fields-grid select{border:1px solid var(--line);border-radius:14px;padding:10px;background:#fff;color:var(--ink);font:inherit}
+.student-file-note{display:grid;gap:4px;background:#fffdf2;border:1px solid #f4e4ad;border-radius:16px;padding:12px;color:#4b3b08}
+.student-file-note strong{font-weight:900}.student-file-note span{line-height:1.55;font-size:.94rem}
+.profile-action-grid{display:grid;grid-template-columns:1.1fr 1fr 1fr;gap:10px}.profile-action-grid button{font-weight:900;min-height:42px}
+.profile-logout-full{width:100%;min-height:42px;font-weight:900;margin-top:2px}
+@media (max-width: 560px){.login-action-row,.profile-fields-grid,.profile-action-grid{grid-template-columns:1fr}.profile-head-modern{padding:16px 14px 10px}.profile-summary-modern{margin:12px 14px!important}.profile-form-modern{padding:0 14px 16px}.profile-action-grid button{min-height:44px}}

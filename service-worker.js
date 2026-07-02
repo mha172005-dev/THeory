@@ -1,11 +1,11 @@
-const CACHE_NAME = 'theory-naeem-github-pages-v44-login-fix-20260702';
+const CACHE_NAME = 'theory-naeem-github-pages-v46-student-file-20260703';
 const CORE = [
   "./",
   "index.html",
   "manifest.json",
-  "static/style.css?v=44loginfix",
-  "static/app.js?v=44loginfix",
-  "static/welcome-poster.png?v=44loginfix",
+  "static/style.css?v=46studentfile",
+  "static/app.js?v=46studentfile",
+  "static/welcome-poster.png?v=46studentfile",
   "static/1.png",
   "data/theory_questions.json",
   "data/tree_structure.json",

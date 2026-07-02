@@ -506,6 +506,196 @@ const $$ = (sel, root=document) => Array.from(root.querySelectorAll(sel));
   }
   function mergeImageItems(a,b){ const seen=new Set(), out=[]; for(const group of [a||[], b||[]]) for(const item of group){ const key=(item.urls&&item.urls[0]) || item.src || item.url || ''; if(key && !seen.has(key)){ seen.add(key); out.push(item); } } return out; }
 
+
+  function boolValue(v){
+    return v === true || v === 1 || v === '1' || String(v).toLowerCase() === 'true';
+  }
+  function randomHex(bytes=16){
+    const arr = new Uint8Array(bytes);
+    if(window.crypto && crypto.getRandomValues) crypto.getRandomValues(arr);
+    else for(let i=0;i<arr.length;i++) arr[i] = Math.floor(Math.random()*256);
+    return Array.from(arr).map(b=>b.toString(16).padStart(2,'0')).join('');
+  }
+  async function sha256Hex(text){
+    if(window.crypto && crypto.subtle && window.TextEncoder){
+      const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(String(text)));
+      return Array.from(new Uint8Array(buf)).map(b=>b.toString(16).padStart(2,'0')).join('');
+    }
+    throw {status:500, detail:'المتصفح لا يدعم فحص كلمة المرور بشكل آمن. جرّب Chrome أو Safari حديث.'};
+  }
+  async function hashPassword(password, salt){
+    return await sha256Hex(String(salt || '') + String(password || ''));
+  }
+  async function verifyStaticPassword(user, password){
+    if(user && user.password_salt && user.password_hash){
+      return await hashPassword(password, user.password_salt) === String(user.password_hash || '');
+    }
+    return String(password || '') === String((user && user.password) || '');
+  }
+  async function setUserPassword(user, password){
+    const salt = randomHex(16);
+    user.password_salt = salt;
+    user.password_hash = await hashPassword(password, salt);
+    user.password = '';
+  }
+  async function ensureUserHasPasswordHash(user){
+    if(user.password_salt && user.password_hash) return;
+    if(user.password){
+      await setUserPassword(user, user.password);
+      return;
+    }
+    user.password_salt = user.password_salt || '';
+    user.password_hash = user.password_hash || '';
+  }
+  function keyForAnswer(qid, answerText){
+    const q = DATA.byId[String(qid)] || DATA.byNumber[String(qid)] || {};
+    const norm = normalizeText(answerText);
+    const found = (q.choices || []).find(c=>normalizeText(c.text) === norm);
+    return found ? found.key : '';
+  }
+  function answerForKey(qid, key){
+    const q = DATA.byId[String(qid)] || DATA.byNumber[String(qid)] || {};
+    const found = (q.choices || []).find(c=>String(c.key) === String(key || ''));
+    return found ? found.text : '';
+  }
+  function normalizeImportedStudentPayload(payload, password){
+    if(!payload || typeof payload !== 'object') throw {status:400, detail:'ملف الطالب غير صالح.'};
+    const profile = (payload.profile && typeof payload.profile === 'object') ? payload.profile : null;
+    if(!profile) throw {status:400, detail:'ملف الطالب لا يحتوي على بيانات profile.'};
+    const username = safeUsername(profile.username || '');
+    if(!username) throw {status:400, detail:'ملف الطالب لا يحتوي على اسم مستخدم صحيح.'};
+    const salt = String(profile.password_salt || '').trim();
+    const passHash = String(profile.password_hash || '').trim();
+    if(!salt || !passHash) throw {status:400, detail:'ملف الطالب لا يحتوي على بيانات كلمة المرور الآمنة.'};
+    const license = VALID_LICENSE_CODES.has(profile.license_degree) ? profile.license_degree : 'B';
+    const user = {
+      id:0,
+      username,
+      full_name:String(profile.full_name || username).trim() || username,
+      password_salt:salt,
+      password_hash:passHash,
+      password:'',
+      license_degree:license,
+      gender:['male','female'].includes(profile.gender) ? profile.gender : 'male',
+      created_at:String(profile.created_at || nowIso()),
+      last_login_at:nowIso(),
+      states:{},
+      history:[],
+      sessions:Array.isArray(payload.sessions) ? payload.sessions : [],
+      study_log:Array.isArray(payload.study_log) ? payload.study_log : []
+    };
+    const questions = (payload.questions && typeof payload.questions === 'object') ? payload.questions : {};
+    for(const [rawQid, rec] of Object.entries(questions)){
+      if(!rec || typeof rec !== 'object') continue;
+      const qid = String(rawQid);
+      const st = String(rec.status || '');
+      const status = ['', STATUS_WRONG, STATUS_ONCE_CORRECT, STATUS_MASTERED].includes(st) ? st : '';
+      const treePath = String(rec.tree_path || '');
+      user.states[qid] = {
+        status,
+        ever_wrong: boolValue(rec.ever_wrong) ? 1 : 0,
+        last_answered_at: rec.last_answered_at || null,
+        last_correct_at: rec.last_correct_at || null,
+        favorite: boolValue(rec.favorite) ? 1 : 0,
+        tree_path: treePath
+      };
+      for(const hist of (Array.isArray(rec.history) ? rec.history : [])){
+        if(!hist || typeof hist !== 'object') continue;
+        let selectedKey = String(hist.selected_key || '');
+        let correctKey = String(hist.correct_key || '');
+        let selectedAnswer = String(hist.selected_answer || '');
+        let correctAnswer = String(hist.correct_answer || '');
+        if(!selectedKey && selectedAnswer) selectedKey = keyForAnswer(qid, selectedAnswer);
+        if(!correctKey && correctAnswer) correctKey = keyForAnswer(qid, correctAnswer);
+        if(!selectedAnswer && selectedKey) selectedAnswer = answerForKey(qid, selectedKey);
+        if(!correctAnswer && correctKey) correctAnswer = answerForKey(qid, correctKey);
+        let statusAfter = String(hist.status_after || status || '');
+        if(!['', STATUS_WRONG, STATUS_ONCE_CORRECT, STATUS_MASTERED].includes(statusAfter)) statusAfter = status;
+        user.history.push({
+          question_id:qid,
+          selected_key:selectedKey,
+          selected_answer:selectedAnswer,
+          correct_key:correctKey,
+          correct_answer:correctAnswer,
+          is_correct:boolValue(hist.is_correct),
+          status_after:statusAfter,
+          tree_path:String(hist.tree_path || treePath),
+          answered_at:String(hist.at || hist.answered_at || rec.last_answered_at || nowIso())
+        });
+      }
+    }
+    user.history.sort((a,b)=>String(a.answered_at || '').localeCompare(String(b.answered_at || '')));
+    return user;
+  }
+  async function importStudentPayload(payload, typedUsername, typedPassword){
+    await loadData();
+    const username = safeUsername(typedUsername);
+    if(!username) throw {status:400, detail:'أدخل اسم المستخدم أولاً.'};
+    if(String(typedPassword || '').length < 1) throw {status:400, detail:'أدخل كلمة المرور أولاً.'};
+    const imported = normalizeImportedStudentPayload(payload, typedPassword);
+    if(imported.username !== username) throw {status:400, detail:'اسم المستخدم في الملف لا يطابق الاسم المكتوب.'};
+    if(await hashPassword(typedPassword, imported.password_salt) !== imported.password_hash){
+      throw {status:401, detail:'كلمة المرور لا تطابق ملف الطالب.'};
+    }
+    const store = loadStore();
+    const existing = store.users[username];
+    imported.id = existing && existing.id ? existing.id : Object.keys(store.users).length + 1;
+    imported.last_login_at = nowIso();
+    store.users[username] = imported;
+    const token = makeToken();
+    store.tokens[token] = username;
+    saveStore(store);
+    return {token, message:'تم رفع ملف الطالب واسترجاع البيانات بنجاح.'};
+  }
+  function buildStudentFilePayload(user){
+    const byQuestion = {};
+    const states = user.states || {};
+    const histByQ = {};
+    for(const h of (user.history || [])){
+      const qid = String(h.question_id || '');
+      if(!qid) continue;
+      (histByQ[qid] = histByQ[qid] || []).push({
+        at:h.answered_at || h.at || '',
+        selected_key:h.selected_key || '',
+        selected_answer:h.selected_answer || '',
+        correct_key:h.correct_key || '',
+        correct_answer:h.correct_answer || '',
+        is_correct:!!h.is_correct,
+        status_after:h.status_after || '',
+        tree_path:h.tree_path || ''
+      });
+    }
+    const qids = new Set([...Object.keys(states), ...Object.keys(histByQ)]);
+    for(const qid of qids){
+      const rec = states[qid] || {};
+      const history = histByQ[qid] || [];
+      byQuestion[qid] = {
+        status:rec.status || (history.length ? history[history.length-1].status_after || '' : ''),
+        ever_wrong: !!rec.ever_wrong || history.some(x=>!x.is_correct),
+        last_answered_at: rec.last_answered_at || (history.length ? history[history.length-1].at || '' : ''),
+        last_correct_at: rec.last_correct_at || ([...history].reverse().find(x=>x.is_correct) || {}).at || '',
+        favorite: !!rec.favorite,
+        tree_path: rec.tree_path || (history.length ? history[history.length-1].tree_path || '' : ''),
+        history
+      };
+    }
+    return {
+      profile:{
+        full_name:user.full_name || '',
+        username:user.username || '',
+        password_salt:user.password_salt || '',
+        password_hash:user.password_hash || '',
+        license_degree:user.license_degree || 'B',
+        gender:user.gender || 'male',
+        created_at:user.created_at || '',
+        last_login_at:user.last_login_at || nowIso()
+      },
+      questions:byQuestion,
+      sessions:Array.isArray(user.sessions) ? user.sessions : [],
+      study_log:Array.isArray(user.study_log) ? user.study_log : []
+    };
+  }
+
   async function handleApi(endpoint, urlObj, init){
     const method = ((init && init.method) || 'GET').toUpperCase();
     const body = parseBody(init || {});
@@ -517,18 +707,24 @@ const $$ = (sel, root=document) => Array.from(root.querySelectorAll(sel));
       const license = VALID_LICENSE_CODES.has(body.license_degree) ? body.license_degree : null; if(!license) throw {status:400, detail:'اختر درجة رخصة قيادة صحيحة.'};
       const store = loadStore(); if(store.users[username]) throw {status:400, detail:'اسم المستخدم موجود. اختر اسماً آخر.'};
       const token = makeToken();
-      store.users[username] = {id:Object.keys(store.users).length+1, username, full_name:String(body.full_name).trim(), password:String(body.password), license_degree:license, gender:['male','female'].includes(body.gender)?body.gender:'male', created_at:nowIso(), last_login_at:nowIso(), states:{}, history:[], study_log:[]};
+      const user = {id:Object.keys(store.users).length+1, username, full_name:String(body.full_name).trim(), password:'', license_degree:license, gender:['male','female'].includes(body.gender)?body.gender:'male', created_at:nowIso(), last_login_at:nowIso(), states:{}, history:[], study_log:[], sessions:[]};
+      await setUserPassword(user, body.password);
+      store.users[username] = user;
       store.tokens[token] = username; saveStore(store); return {token, message:'تم التسجيل بنجاح.'};
     }
     if(endpoint === '/api/login' && method === 'POST'){
       const username = safeUsername(body.username); const store = loadStore(); const user = store.users[username];
-      if(!user) throw {status:401, detail:'اسم المستخدم غير موجود. سجّل طالباً جديداً أولاً.'};
-      if(String(body.password || '') !== String(user.password || '')) throw {status:401, detail:'كلمة المرور غير صحيحة.'};
+      if(!user) throw {status:401, detail:'اسم المستخدم غير موجود. سجّل طالباً جديداً أولاً أو ارفع ملف الطالب.'};
+      if(!await verifyStaticPassword(user, body.password)) throw {status:401, detail:'كلمة المرور غير صحيحة.'};
+      if(!user.password_salt || !user.password_hash) await setUserPassword(user, body.password);
       const token = makeToken(); user.last_login_at = nowIso(); store.tokens[token] = username; saveStore(store); return {token, message:'تم تسجيل الدخول.'};
+    }
+    if(endpoint === '/api/student-file/import' && method === 'POST'){
+      return await importStudentPayload(body.student_file || body.payload || body, body.username, body.password);
     }
     if(endpoint === '/api/guest-login' && method === 'POST'){
       const store = loadStore(); const token = makeToken(); const username = `guest_${Date.now()}_${Math.random().toString(16).slice(2,8)}`;
-      store.users[username] = {id:Object.keys(store.users).length+1, username, full_name:'عرض المادة العامة', password:'', license_degree:VALID_LICENSE_CODES.has(body.license_degree)?body.license_degree:'B', gender:['male','female'].includes(body.gender)?body.gender:'male', created_at:nowIso(), last_login_at:nowIso(), states:{}, history:[], study_log:[]};
+      store.users[username] = {id:Object.keys(store.users).length+1, username, full_name:'عرض المادة العامة', password:'', password_salt:'', password_hash:'', license_degree:VALID_LICENSE_CODES.has(body.license_degree)?body.license_degree:'B', gender:['male','female'].includes(body.gender)?body.gender:'male', created_at:nowIso(), last_login_at:nowIso(), states:{}, history:[], study_log:[], sessions:[]};
       store.tokens[token] = username; saveStore(store); return {token, message:'تم الدخول إلى المادة العامة.'};
     }
     if(endpoint === '/api/logout' && method === 'POST'){
@@ -545,8 +741,15 @@ const $$ = (sel, root=document) => Array.from(root.querySelectorAll(sel));
       if(body.full_name != null){ if(!String(body.full_name).trim()) throw {status:400, detail:'أدخل الاسم الكامل.'}; user.full_name = String(body.full_name).trim(); }
       if(body.license_degree != null){ if(!VALID_LICENSE_CODES.has(body.license_degree)) throw {status:400, detail:'اختر درجة رخصة صحيحة.'}; user.license_degree = body.license_degree; }
       if(body.gender != null) user.gender = ['male','female'].includes(body.gender) ? body.gender : 'male';
-      if(body.password){ if(String(body.password).length < 4) throw {status:400, detail:'كلمة المرور يجب أن تكون 4 أحرف على الأقل.'}; user.password = String(body.password); }
+      if(body.password){ if(String(body.password).length < 4) throw {status:400, detail:'كلمة المرور يجب أن تكون 4 أحرف على الأقل.'}; await setUserPassword(user, body.password); }
       saveStore(ctx.store); return {ok:true};
+    }
+    if(endpoint === '/api/student-file/export'){
+      requireRegistered(user);
+      await ensureUserHasPasswordHash(user);
+      user.last_login_at = user.last_login_at || nowIso();
+      saveStore(ctx.store);
+      return buildStudentFilePayload(user);
     }
     if(endpoint === '/api/config') return {app_name:APP_NAME, licenses:LICENSE_TYPES.map(([c,n])=>({code:c,label:`${c} — ${n}`})), license_degree:user.license_degree, total_questions:DATA.questions.length, tree:treeWithCounts(user.license_degree, user)};
     if(endpoint === '/api/dashboard'){ requireRegistered(user); return dashboard(user); }
@@ -642,7 +845,7 @@ const $$ = (sel, root=document) => Array.from(root.querySelectorAll(sel));
 
 
 const state = {
-  // v44: GitHub Pages login/register stability fix, robust data paths, safer storage, remote images.
+  // v46: adds student-file import/export/share; includes v45 explanation fix, v44 login stability, and remote images.
   token: '',
   accessMode: 'student', // student | public
   me: null,
@@ -2122,6 +2325,88 @@ async function saveProfile(e){
   }catch(err){ toast(err.message); }
 }
 
+
+function safeStudentFilename(name){
+  const raw = String(name || 'student').trim().replace(/\s+/g,'_').replace(/[\\/:*?"<>|]/g,'_');
+  return raw || 'student';
+}
+function studentFileName(data){
+  const username = safeStudentFilename(data?.profile?.username || state.me?.username || 'student');
+  const date = new Date().toISOString().slice(0,10);
+  return `${username}_ملف_طالب_${date}.json`;
+}
+function downloadBlob(blob, filename){
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(()=>URL.revokeObjectURL(url), 1000);
+}
+async function getStudentFileBlob(){
+  const data = await api('/api/student-file/export');
+  const text = JSON.stringify(data, null, 2);
+  return {data, filename:studentFileName(data), blob:new Blob([text], {type:'application/json;charset=utf-8'})};
+}
+async function downloadStudentFile(){
+  if(isPublicMode()){ toast('ملف الطالب يحتاج تسجيل طالب.'); return; }
+  try{
+    const {blob, filename} = await getStudentFileBlob();
+    downloadBlob(blob, filename);
+    toast('تم تجهيز ملف الطالب للتنزيل.');
+  }catch(err){ toast(err.message || 'تعذر حمل الملف.'); }
+}
+async function shareStudentFile(){
+  if(isPublicMode()){ toast('مشاركة الملف تحتاج تسجيل طالب.'); return; }
+  try{
+    const {blob, filename} = await getStudentFileBlob();
+    const file = new File([blob], filename, {type:'application/json'});
+    if(navigator.share && (!navigator.canShare || navigator.canShare({files:[file]}))){
+      await navigator.share({files:[file], title:'ملف الطالب', text:'ملف الطالب الخاص بي'});
+      toast('تم فتح نافذة المشاركة.');
+    }else{
+      downloadBlob(blob, filename);
+      toast('المشاركة المباشرة غير متاحة هنا. تم تنزيل الملف ويمكنك إرساله يدويًا.');
+    }
+  }catch(err){
+    if(err && err.name === 'AbortError') return;
+    toast(err.message || 'تعذر مشاركة الملف.');
+  }
+}
+function readJsonFile(file){
+  return new Promise((resolve, reject)=>{
+    if(!file){ reject(new Error('اختر ملف الطالب أولاً.')); return; }
+    const reader = new FileReader();
+    reader.onload = ()=>{
+      try{ resolve(JSON.parse(String(reader.result || '{}'))); }
+      catch{ reject(new Error('ملف الطالب ليس JSON صالحاً.')); }
+    };
+    reader.onerror = ()=>reject(new Error('تعذر قراءة ملف الطالب.'));
+    reader.readAsText(file, 'utf-8');
+  });
+}
+async function importStudentFileFromLogin(file){
+  const username = $('#loginUsername')?.value.trim() || '';
+  const password = $('#loginPassword')?.value || '';
+  if(!username){ toast('أدخل اسم المستخدم أولاً.'); return; }
+  if(!password){ toast('أدخل كلمة المرور أولاً.'); return; }
+  try{
+    const payload = await readJsonFile(file);
+    state.token = '';
+    state.accessMode = 'student';
+    safeLocalRemove('theory_token');
+    safeSessionRemove('theory_token');
+    const data = await api('/api/student-file/import', {method:'POST', body:JSON.stringify({username, password, student_file:payload})});
+    state.token = data.token;
+    safeSessionSet('theory_token', state.token);
+    switchToLoginTab();
+    await loadApp({publicMode:false});
+    toast(data.message || 'تم رفع ملف الطالب.');
+  }catch(err){ toast(err.message || 'تعذر رفع ملف الطالب.'); }
+}
+
 function statusIcon(status, fav){
   let icon = '🆕 جديد';
   if(status === 'خطأ') icon = '❌ خطأ';
@@ -2198,7 +2483,10 @@ function stripIntroFromCorrectExplanation(text){
 function splitQuestionExplanation(raw){
   const text = String(raw || '').trim();
   if(!text) return {correct:'', wrongs:''};
-  const marker = /\n\s*و?أ?ما\s+باقي\s+الإجابات\s+خاطئة\s+لأنّ?\s*[:：]?/i;
+  // يقسم الشرح المخزّن إلى جزأين حتى لا تظهر عبارة
+  // "وأمّا باقي الإجابات خاطئة لأن" مرتين عند العرض.
+  // يدعم: أما / أمّا / وأما / وأمّا + اختلاف الهمزة والتشكيل.
+  const marker = /(?:^|\n)\s*(?:و\s*)?[أا]?م[\u064B-\u065F\u0670]*ا\s+باقي\s+ال[إا]جابات\s+خاطئة\s+ل[أا]ن[\u064B-\u065F\u0670]*\s*[:：]?/i;
   const m = text.match(marker);
   if(m){
     return {
@@ -2336,7 +2624,7 @@ function freshImageUrl(url){
     // Remove old cache-busting versions before adding the current one.
     // This prevents URLs like ?v=32images&v=32images and forces the browser to request the fresh image.
     const clean = raw.replace(/([?&])v=[^&]*&?/g, '$1').replace(/[?&]$/g, '');
-    return clean + (clean.includes('?') ? '&' : '?') + 'v=44loginfix';
+    return clean + (clean.includes('?') ? '&' : '?') + 'v=46studentfile';
   }
   return raw;
 }
@@ -2722,6 +3010,21 @@ function bindEvents(){
     }catch(err){ toast(err.message); }
   };
 
+  const uploadStudentFileBtn = $('#uploadStudentFileBtn');
+  const studentFileInput = $('#studentFileInput');
+  if(uploadStudentFileBtn && studentFileInput){
+    uploadStudentFileBtn.onclick = ()=>{
+      if(!($('#loginUsername')?.value.trim())){ toast('أدخل اسم المستخدم أولاً.'); return; }
+      if(!($('#loginPassword')?.value)){ toast('أدخل كلمة المرور أولاً.'); return; }
+      studentFileInput.value = '';
+      studentFileInput.click();
+    };
+    studentFileInput.onchange = ()=>{
+      const file = studentFileInput.files && studentFileInput.files[0];
+      importStudentFileFromLogin(file);
+    };
+  }
+
   const registerForm = $('#registerForm');
   if(registerForm) registerForm.onsubmit = async e=>{
     e.preventDefault();
@@ -2748,6 +3051,10 @@ function bindEvents(){
   if(helpBtn) helpBtn.onclick = showHelpGuide;
   $('#closeProfileBtn').onclick = closeProfileModal;
   $('#profileForm').onsubmit = saveProfile;
+  const downloadStudentFileBtn = $('#downloadStudentFileBtn');
+  if(downloadStudentFileBtn) downloadStudentFileBtn.onclick = downloadStudentFile;
+  const shareStudentFileBtn = $('#shareStudentFileBtn');
+  if(shareStudentFileBtn) shareStudentFileBtn.onclick = shareStudentFile;
   $('#profileLogoutBtn').onclick = async ()=>{ if(!confirmLeaveExam('تغيير المستخدم / خروج')) return; await logoutAndShowAuth(); };
   $('#profileModal').addEventListener('click', e=>{ if(e.target.id === 'profileModal') closeProfileModal(); });
   const licenseSelect = $('#licenseSelect');
